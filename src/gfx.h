@@ -24,6 +24,7 @@ void gfx_set_encode(bool on);
 // the room's lamps (up to 8: where, colour times strength, reach in metres) and its box (x0, x1, z0, z1, ceiling),
 // for the darkening into corners, along the floor and under the ceiling
 #define GFX_LIGHTS 8
+void gfx_room_level(float level);
 void gfx_set_lights(int n, const V3 *pos, const Col *colour, const float *reach);
 // a mesh of one's own: position, normal, uv, colour (rgb, linear) and, in the colour's alpha, the length of fur
 // growing there in metres (0: bare). Returns its number, for gfx_draw / gfx_draw_fur.

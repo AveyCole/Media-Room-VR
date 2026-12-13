@@ -22,7 +22,7 @@ static float lp[GFX_LIGHTS * 4], lc[GFX_LIGHTS * 3], room[5];
 static int nLights;
 
 static GLuint prog;
-static GLint uMVP, uModel, uColor, uEmit, uUseTex, uUV, uEye, uTex, uEncode;
+static GLint uLevel, uMVP, uModel, uColor, uEmit, uUseTex, uUV, uEye, uTex, uEncode;
 static int encodeOut;
 void gfx_set_encode(bool on) { encodeOut = on; }
 static M4 P, V, PV;
@@ -53,7 +53,7 @@ static const char *FS =
 	"precision mediump float;\n"
 	"in vec3 vN; in vec3 vW; in vec2 vT; in vec4 vC; in highp vec3 vO; in vec3 vNo; out vec4 o;\n"
 	"uniform highp vec4 uShell; uniform sampler2D uFurTex;\n"
-	"uniform vec4 uColor; uniform float uEmit; uniform int uUseTex; uniform sampler2D uTex; uniform vec3 uEye; uniform int uEncode;\n"
+	"uniform float uLevel; uniform vec4 uColor; uniform float uEmit; uniform int uUseTex; uniform sampler2D uTex; uniform vec3 uEye; uniform int uEncode;\n"
 	"uniform highp vec4 uLP[8]; uniform highp vec3 uLC[8]; uniform int uNL; uniform vec4 uRoom; uniform float uRoomH; uniform float uSpec;\n"
 	"void main(){\n"
 	"  vec4 c = uColor; if (uUseTex==1) c *= texture(uTex, vT);\n"
@@ -92,7 +92,7 @@ static const char *FS =
     "  if(vW.y<.018){ vec2 dd=vW.xz-vec2(0.,1.65); vec2 e=max(abs(dd)-vec2(1.05,.34),0.); lit*=1.-.74*exp(-18.*dot(e,e));\n"
     "    vec2 rack=max(abs(vW.xz-vec2(0.,-2.0))-vec2(1.2,.28),0.);lit*=1.-.82*exp(-12.*dot(rack,rack));}\n"
 	"  float fog = clamp((length(uEye - vW) - 12.0) / 30.0, 0.0, 0.85);\n"
-	"  vec3 col = mix(lit, c.rgb, uEmit);\n"
+	"  vec3 col = mix(lit*uLevel, c.rgb, uEmit);\n"
 	"  col = mix(col, vec3(0.05,0.03,0.07), fog*(1.0-uEmit*0.7));\n"
 	"  if (uEncode==1) col = pow(max(col, vec3(0.0)), vec3(1.0/2.2));\n"   // (a plain, non-sRGB target: the preview)
 	"  o = vec4(col, c.a);\n"
@@ -244,7 +244,7 @@ bool gfx_init(void) {
 	uMVP = glGetUniformLocation(prog, "uMVP"); uModel = glGetUniformLocation(prog, "uModel");
 	uColor = glGetUniformLocation(prog, "uColor"); uEmit = glGetUniformLocation(prog, "uEmit");
 	uUseTex = glGetUniformLocation(prog, "uUseTex"); uUV = glGetUniformLocation(prog, "uUV");
-	uEye = glGetUniformLocation(prog, "uEye"); uTex = glGetUniformLocation(prog, "uTex"); uEncode = glGetUniformLocation(prog, "uEncode");
+	uLevel = glGetUniformLocation(prog,"uLevel"); uEye = glGetUniformLocation(prog, "uEye"); uTex = glGetUniformLocation(prog, "uTex"); uEncode = glGetUniformLocation(prog, "uEncode");
 	make_box(); make_cyl(); make_quad(); make_sphere(); make_cone();
 	uShell = glGetUniformLocation(prog, "uShell"); uComb = glGetUniformLocation(prog, "uComb"); uFurTex = glGetUniformLocation(prog, "uFurTex");
 	{   // the strand map: one strand per texel, each its own length, in clumps the way long fur lies
@@ -293,6 +293,7 @@ void gfx_tex_update(unsigned tex, int w, int h, const uint32_t *rgba) {
 	glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
 }
 
+void gfx_room_level(float level){glUniform1f(uLevel,level);}
 void gfx_set_lights(int n, const V3 *pos, const Col *colour, const float *reach) {
 	if (n > GFX_LIGHTS) n = GFX_LIGHTS;
 	for (int i = 0; i < n; i++) {
@@ -311,6 +312,7 @@ void gfx_begin_eye(M4 proj, M4 view, V3 eyePos) {
 	glUniform1i(uTex, 0); glUniform1i(uFurTex, 1);
 	glUniform4f(uShell, 0, 0, 0, 0); glUniform3f(uComb, 0, 0, 0); glVertexAttrib4f(3, 1, 1, 1, 0);
 	glUniform1i(uEncode, encodeOut);
+    gfx_room_level(1);
 	glUniform4fv(uLP, GFX_LIGHTS, lp); glUniform3fv(uLC, GFX_LIGHTS, lc); glUniform1i(uNL, nLights);
 	glUniform4f(uRoom, room[0], room[1], room[2], room[3]); glUniform1f(uRoomH, room[4]); glUniform1f(uSpec, 1.0f);
 	glEnable(GL_DEPTH_TEST); glDepthFunc(GL_LEQUAL);

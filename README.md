@@ -66,6 +66,7 @@ Repeat step 3 whenever you change the file.
 | --- | --- |
 | Aim at a shelf and squeeze | Pick up a tape |
 | Release at the VCR or aim at the deck and release | Load the tape |
+| Aim at LIGHTS to the right of the screen | Pull the trigger to set brightness or hold and drag vertically. Tap AUTO to follow playback again. |
 | Click left thumbstick | Toggle standing height while seated |
 | A / B | Play or pause / eject |
 | Y | Switch rooms |

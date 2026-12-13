@@ -25,6 +25,9 @@ static const V3 VCR_SLOT_LOCAL = { -0.24f, 0.012f, 0.22f };
 // VHS tape dimensions (authentic VHS slipcase proportions)
 #define TAPE_W 0.168f
 #define TAPE_H 0.248f
+// Slipcase walls, slot clearance and tape travel use the same shell dimensions.
+#define VHS_LENGTH (TAPE_H-.008f)
+#define VHS_DEPTH (TAPE_W-.010f)
 #define TAPE_D_MOVIE  0.032f
 #define TAPE_D_SEASON 0.046f
 
@@ -67,7 +70,9 @@ static struct {
     float heightStart, heightTarget, heightTime; bool raised, heightPressed; bool centred;
 	float timeSec;
 	float pollTimer;
-	float dimFactor;
+	float dimFactor,lightDim,lightRay[2];
+    int lightHand,lightsLabel,autoLabel;
+    bool manualLight;
 	float crtScan;
 
 	BridgeState st;
@@ -438,6 +443,7 @@ static void update_vfd_tex(void) {
 // ---------------------------------------------------------------- init
 void world_init(void) {
 	memset(&W, 0, sizeof W);
+    W.lightHand=-1;
 	W.heldHand = -1;
 	W.heldMediaIdx = -1;
 	W.insertedMediaIdx = -1;
@@ -458,7 +464,9 @@ void world_init(void) {
 	W.lblPrev    = add_label("< PREV", 0xf4efe4);
 	W.lblNext    = add_label("NEXT >", 0xf4efe4);
 	for (int b = 0; b < VCR_BTN_COUNT; b++) W.lblVcr[b] = add_label(VCR_BTN_LABELS[b], 0xe8f4ec);
-	W.keyLabel=add_label("VRTunarr",0x98ffea);
+	W.lightsLabel=add_label("LIGHTS",0xffdb99);
+    W.autoLabel=add_label("AUTO",0xfff1cd);
+    W.keyLabel=add_label("VRTunarr",0x98ffea);
     W.labelAtlas = gfx_tex_create(1024, 256, atlasPx, false);
 
 	W.oesTex  = gfx_oes_tex_create();
@@ -537,9 +545,9 @@ static DeckPose deck_pose(void){
     V3 tape=vadd(start,v3(.205f*pull,0,0));
     sleeve.x-=.108f*pull;
     V3 slot=vadd(VCR_POS,VCR_SLOT_LOCAL);
-    V3 outside=vadd(slot,v3(0,0,.107f));
+    V3 outside=vadd(slot,v3(0,0,VHS_DEPTH*.5f+.035f));
     tape=vlerp(tape,outside,approach);
-    tape.z-=.215f*feed;
+    tape.z-=(VHS_DEPTH+.070f)*feed;
     // Lift clear of the tape, then settle with the artwork facing up.
     unsigned seed= (unsigned)W.insertedMediaIdx*2654435761u;
     float yaw=(seed&256?-1:1)*(.13f+.001f*(seed%123));
@@ -588,7 +596,7 @@ static void deck_update(float dt){
             if(W.swapPending)begin_load();
         }
     }
-    W.flapOpen=deck_ease(W.flyT,1.17f,1.34f)*(1-deck_ease(W.flyT,1.62f,1.76f));
+    W.flapOpen=deck_ease(W.flyT,1.15f,1.31f)*(1-deck_ease(W.flyT,1.62f,1.77f));
 }
 
     static void press_vcr_btn(int b, Haptic *hap) {
@@ -630,6 +638,59 @@ static void deck_update(float dt){
 }
 
 // ---------------------------------------------------------------- update
+// Wall control in the gap between the screen surround and floor lamp.
+static V3 light_position(void){return v3(2.43f,1.48f,room_current()==ROOM_THEATER?-2.56f:-2.77f);}
+static bool aim_light(int h,V3 ro,V3 rd,float nearest,bool pressed,Haptic *hp){
+    V3 lightPlate=light_position();
+    bool captured=W.lightHand==h;
+    if(!pressed && captured){ W.lightHand=-1; captured=false; }
+    if(W.guide || W.heldHand==h || rd.z>=-.01f)return false;
+    float t=(lightPlate.z+.045f-ro.z)/rd.z;
+    if(t<=0)return false;
+    V3 p=vsub(vadd(ro,vmul(rd,t)),lightPlate);
+    bool inside=t<nearest && fabsf(p.x)<.157f && fabsf(p.y)<.29f;
+    if(!captured&&!inside)return false;
+    W.lightRay[h]=t;
+    if(!pressed || (W.lightHand>=0&&!captured))return false;
+    if(!captured){
+        if(W.trigWas[h])return false;
+        buzz(hp,.28f,.026f);
+        sfx_play(SFX_CLICK);
+        if(p.y<-.17f){W.manualLight=false;return true;}
+        W.lightHand=h;
+        W.manualLight=true;
+    }
+    if(fabsf(p.x)<.42f)
+        W.lightDim=1-clampf((p.y+.13f)/.32f,0,1);
+    return true;
+}
+
+static void draw_light(void){
+    V3 lightPlate=light_position();
+    bool over=W.lightRay[0]>0||W.lightRay[1]>0;
+    float level=1-(W.manualLight?W.lightDim:W.dimFactor);
+    #define LP(x,y,z) vadd(lightPlate,v3(x,y,z))
+    #define PLATE(x,y,z,w,h,d,c,e) boxq(LP(x,y,z),qident(),v3(w,h,d),hexcol(c,1),e)
+    if(room_current()==ROOM_THEATER)PLATE(0,0,-.117f,.26f,.56f,.22f,0x241e19,0);
+    PLATE(0,0,-.013f,.268f,.57f,.038f,0x241e19,0);
+    PLATE(0,0,.009f,.254f,.556f,.012f,over?0xffce83:0xb19362,over?.5f:.12f);
+    PLATE(0,0,.018f,.24f,.54f,.01f,0x222628,.04f);
+    draw_label(W.lightsLabel,LP(0,.232f,.025f),qident(),.32f,.084f,col(1,1,1,1));
+    PLATE(.012f,.03f,.024f,.046f,.354f,.005f,0x080909,0);
+    for(int j=0;j<=10;j++){
+        float y=-.13f+.032f*j;
+        PLATE(-.076f,y,.026f,.019f,.014f,.006f,j<=10*level?0xffbb56:0x513b28,.83f);
+        PLATE(.081f,y,.026f,j%5?.016f:.032f,.004f,.004f,0xd1bc98,.38f);
+    }
+    float y=-.13f+.32f*level;
+    PLATE(.012f,y,.039f,.108f,.044f,.028f,0xd6c6aa,.36f);
+    PLATE(.012f,y,.054f,.092f,.006f,.003f,0x57321a,.44f);
+    PLATE(0,-.218f,.03f,.198f,.073f,.014f,W.manualLight?0x353c40:0x186354,.55f);
+    draw_label(W.autoLabel,LP(0,-.218f,.039f),qident(),.31f,.088f,col(1,1,1,1));
+    #undef PLATE
+    #undef LP
+}
+
 void world_update(float dt, V3 headStage, Q4 headRotStage, const HandIn hands[2], Haptic hap[2]) {
 	if (dt > 0.05f) dt = 0.05f;
 	W.timeSec += dt;
@@ -647,8 +708,9 @@ void world_update(float dt, V3 headStage, Q4 headRotStage, const HandIn hands[2]
 	if (W.st.libraryDirty) rebuild_library_lists();
 
 	// Smoothly dim room lights when a movie/show is playing
-	float targetDim = (W.st.playState == 2) ? 1.0f : (W.st.playState == 3 ? 0.5f : 0.0f);
-	W.dimFactor += (targetDim - W.dimFactor) * (dt * 2.5f);
+	float targetDim = (W.st.playState == 2) ? .72f : (W.st.playState == 3 ? .36f : 0.0f);
+	if(W.manualLight)targetDim=W.lightDim;
+    W.dimFactor += (targetDim-W.dimFactor)*(1-expf(-dt*(W.manualLight?6.f:2.5f)));
 
 	// Update video texture frame if MediaPlayer decoded a new frame
 	if (W.st.playState == 2 || W.st.playState == 3) {
@@ -661,7 +723,8 @@ void world_update(float dt, V3 headStage, Q4 headRotStage, const HandIn hands[2]
 		const HandIn *H = &hands[h];
 		W.hoverShelf[h] = -1; W.hoverSlot[h] = -1;
 		W.hoverVcrBtn[h] = -1; W.hoverPageBtn[h] = 0;
-		if (!H->valid) continue;
+		W.lightRay[h]=0;
+        if (!H->valid){if(W.lightHand==h)W.lightHand=-1;continue;}
 
 		V3 ro = H->aimPos;
 		V3 rd = qrot(H->aimRot, v3(0, 0, -1));
@@ -711,6 +774,11 @@ void world_update(float dt, V3 headStage, Q4 headRotStage, const HandIn hands[2]
 
 		bool grip = H->squeeze > 0.55f;
 		bool trig = H->trigger > 0.55f;
+        if(aim_light(h,ro,rd,bestT,trig,&hap[h])){
+            W.trigWas[h]=trig;W.gripWas[h]=grip;
+            W.overKey[h]=false;
+            continue;
+        }
 
 		        bool vertical=fabsf(H->stickY)>.68f;
         bool upDown=vertical && !W.vertical[h];
@@ -972,13 +1040,13 @@ static void draw_vcr(void) {
 	// Left-Center (x = -0.24, spans -0.37..-0.11): Motorized VHS Tape Loading Bay (well clear of VFD!)
 	V3 slotC = vadd(VCR_POS, VCR_SLOT_LOCAL);
 	// Chrome-accent outer slot bezel
-	boxq(vadd(slotC, v3(0, 0, -0.004f)), qident(), v3(0.268f, 0.076f, 0.012f), hexcol(0x2a2e36, 1), 0);
+	boxq(vadd(slotC, v3(0, 0, -0.004f)), qident(), v3(VHS_LENGTH+.032f, 0.076f, 0.012f), hexcol(0x2a2e36, 1), 0);
 	// Deep dark interior cassette cavity
-	boxq(vadd(slotC, v3(0, 0, -0.001f)), qident(), v3(0.248f, 0.058f, 0.010f), hexcol(0x040507, 1), 0);
+	boxq(vadd(slotC, v3(0, 0, -0.001f)), qident(), v3(VHS_LENGTH+.012f, 0.058f, 0.010f), hexcol(0x040507, 1), 0);
 	// Hinged VHS dust flap (swings inward/upward when a tape enters)
 	Q4 flapQ = qaxis(v3(1, 0, 0), -W.flapOpen * 1.35f);
 	V3 flapP = vadd(slotC, v3(0, 0.026f - 0.026f * cosf(W.flapOpen * 1.35f), 0.005f - 0.024f * sinf(W.flapOpen * 1.35f)));
-	boxq(flapP, flapQ, v3(0.244f, 0.052f, 0.006f), hexcol(0x232730, 1), 0);
+	boxq(flapP, flapQ, v3(VHS_LENGTH+.008f, 0.052f, 0.006f), hexcol(0x232730, 1), 0);
 	// Subtle gold "HI-FI" stripe on the dust flap
 	boxq(vadd(flapP, qrot(flapQ, v3(0, 0, 0.004f))), flapQ, v3(0.16f, 0.006f, 0.002f), hexcol(0xc8a448, 1), 0.2f);
 
@@ -1001,22 +1069,22 @@ static void draw_vcr(void) {
 
 // A standard VHS shell, separate from the taller retail sleeve.
 static void draw_cassette(V3 p){
-    boxq(p,qident(),v3(.187f,.024f,.103f),hexcol(0x15171b,1),.12f);
-    boxq(vadd(p,v3(0,0,-.047f)),qident(),v3(.189f,.025f,.012f),hexcol(0x303034,1),.09f);
-    boxq(vadd(p,v3(0,0,.052f)),qident(),v3(.137f,.015f,.001f),hexcol(0xe4dcc5,1),.22f);
-    boxq(vadd(p,v3(-.046f,0,.053f)),qident(),v3(.035f,.009f,.001f),hexcol(0xa54528,1),.19f);
+    boxq(p,qident(),v3(VHS_LENGTH-.002f,.024f,VHS_DEPTH),hexcol(0x15171b,1),.12f);
+    boxq(vadd(p,v3(0,0,-.5f*VHS_DEPTH+.008f)),qident(),v3(VHS_LENGTH,.025f,.018f),hexcol(0x303034,1),.09f);
+    boxq(vadd(p,v3(0,0,VHS_DEPTH*.5f+.0005f)),qident(),v3(.178f,.015f,.001f),hexcol(0xe4dcc5,1),.22f);
+    boxq(vadd(p,v3(-.060f,0,VHS_DEPTH*.5f+.0013f)),qident(),v3(.046f,.009f,.001f),hexcol(0xa54528,1),.19f);
     for(int sign=-1;sign<=1;sign+=2){
-        V3 hub=vadd(p,v3(sign*.052f,.0123f,.004f));
-        boxq(hub,qident(),v3(.055f,.001f,.057f),hexcol(0x504e4a,1),.14f);
+        V3 hub=vadd(p,v3(sign*.066f,.0123f,.006f));
+        boxq(hub,qident(),v3(.072f,.001f,.080f),hexcol(0x504e4a,1),.14f);
         for(int j=0;j<4;j++){
-            float size=j==0?.051f:j==1?(sign<0?.047f:.030f):j==2?.021f:.010f;
+            float size=j==0?.068f:j==1?(sign<0?.062f:.040f):j==2?.028f:.013f;
             int color=j==0?0x969289:j==1?0x31201b:j==2?0xe5dfca:0x191b1c;
             gfx_draw(MESH_CYL,mtrs(vadd(hub,v3(0,.00045f*(j+1),0)),qident(),v3(size,.00045f,size)),hexcol(color,1),0,NULL,.22f);
         }
-        for(int j=0;j<6;j++)boxq(vadd(p,v3(sign*.086f,.0123f,.026f-j*.009f)),qident(),v3(.009f,.001f,.002f),hexcol(0x46464a,1),.12f);
+        for(int j=0;j<6;j++)boxq(vadd(p,v3(sign*.110f,.0123f,.036f-j*.012f)),qident(),v3(.009f,.001f,.002f),hexcol(0x46464a,1),.12f);
     }
-    boxq(vadd(p,v3(0,.0126f,.003f)),qident(),v3(.043f,.001f,.052f),hexcol(0xdcd5bb,1),.25f);
-    for(int i=0;i<3;i++)boxq(vadd(p,v3(0,.0133f,.013f+i*.004f)),qident(),v3(.035f,.0005f,.002f),hexcol(i==0?0xb36830:i==1?0xb84120:0x453331,1),.15f);
+    boxq(vadd(p,v3(0,.0126f,.003f)),qident(),v3(.054f,.001f,.076f),hexcol(0xdcd5bb,1),.25f);
+    for(int i=0;i<3;i++)boxq(vadd(p,v3(0,.0133f,.019f+i*.005f)),qident(),v3(.046f,.0005f,.003f),hexcol(i==0?0xb36830:i==1?0xb84120:0x453331,1),.15f);
 }
 
 static unsigned case_art(int idx,int which){
@@ -1045,7 +1113,7 @@ static void draw_vhs_tape(V3 pos, Q4 rot, int mediaIdx, unsigned fallbackTex, bo
         boxq(vadd(pos,qrot(rot,v3(0,-TAPE_H*.5f+.001f,0))),rot,v3(TAPE_W,.002f,d),sleeve,.12f);
     }else{
         boxq(pos,rot,v3(TAPE_W,TAPE_H,d),sleeve,highlight?.22f:0);
-        boxq(vadd(pos,qrot(rot,v3(0,TAPE_H*.5f+.001f,0))),rot,v3(.105f,.003f,.024f),hexcol(0x101116,1),0);
+        boxq(vadd(pos,qrot(rot,v3(0,TAPE_H*.5f+.001f,0))),rot,v3(VHS_DEPTH,.003f,.024f),hexcol(0x101116,1),0);
     }
     if(isSeason)boxq(vadd(pos,qrot(rot,v3(0,TAPE_H*.47f,d*.5f+.0023f))),rot,
         v3(TAPE_W,.007f,.0006f),hexcol(0xdca83c,1),.22f);
@@ -1129,8 +1197,8 @@ static void draw_hands(void) {
 		gfx_draw(MESH_SPHERE, mtrs(vadd(H->aimPos, qrot(H->aimRot, v3(0, 0, -0.07f))), H->aimRot, v3(0.024f, 0.024f, 0.024f)), tint, 0, NULL, 0.7f);
 
 		// Subtle laser pointer beam (brightens when hovering a tape or button)
-		bool active = (W.overKey[h] || W.hoverShelf[h] >= 0 || W.hoverVcrBtn[h] >= 0 || W.hoverPageBtn[h] > 0 || W.heldHand == h);
-		float len = active ? 2.4f : 0.85f;
+		bool active = (W.lightRay[h]>0 || W.overKey[h] || W.hoverShelf[h] >= 0 || W.hoverVcrBtn[h] >= 0 || W.hoverPageBtn[h] > 0 || W.heldHand == h);
+		float len = W.lightRay[h]>0 ? fmaxf(.01f,W.lightRay[h]-.06f) : active ? 2.4f : 0.85f;
 		V3 mid = vadd(H->aimPos, qrot(H->aimRot, v3(0, 0, -len * 0.5f - 0.06f)));
 		Col beam = col(tint.r, tint.g, tint.b, active ? 0.75f : 0.22f);
 		gfx_draw(MESH_CYL, mtrs(mid, along, v3(active ? 0.005f : 0.0025f, len, active ? 0.005f : 0.0025f)), beam, 0, NULL, 1.0f);
@@ -1138,7 +1206,9 @@ static void draw_hands(void) {
 }
 
 void world_render(void) {
-	room_draw(W.dimFactor);
+	gfx_room_level(1-.89f*W.dimFactor);
+    room_draw(W.dimFactor);
+    draw_light();
 	draw_tv_and_console();
 	draw_vcr();
 	draw_shelves();
