@@ -1,0 +1,10 @@
+/build/
+*.apk
+*.idsig
+*.keystore
+*.jks
+*.pcm
+media-room.properties
+plex_config.json
+thumbs/
+*.log
