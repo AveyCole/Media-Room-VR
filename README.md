@@ -8,6 +8,8 @@ Walk into a wood-paneled video room or switch to a private theater on Meta Quest
 
 [![Media Room VR demo](media/room.jpg)](media/Media-Room-VR.mp4)
 
+The cassette slides out of its sleeve before it enters the VCR. The empty case stays on top until you eject or load another movie.
+
 The video uses a fictional catalog and simulated guide listings. The app starts with your own services. No films, accounts, live channels or server credentials are included.
 
 ## Install
@@ -64,6 +66,7 @@ Repeat step 3 whenever you change the file.
 | --- | --- |
 | Aim at a shelf and squeeze | Pick up a tape |
 | Release at the VCR or aim at the deck and release | Load the tape |
+| Click left thumbstick | Toggle standing height while seated |
 | A / B | Play or pause / eject |
 | Y | Switch rooms |
 | Left stick horizontally | Browse shelf pages |

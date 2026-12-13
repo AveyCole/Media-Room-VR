@@ -23,7 +23,8 @@ void sfx_render(int16_t *out, int frames) {
 		curKind = req;
 		curPos = 0;
 		switch (req) {
-		case SFX_GRAB:   curLen = 2800;  break; // ~90ms plastic clack
+		case SFX_SLIDE: curLen=13120;break;
+        case SFX_GRAB:   curLen = 2800;  break; // ~90ms plastic clack
 		case SFX_CLICK:  curLen = 1800;  break; // ~55ms VCR button click
 		case SFX_INSERT: curLen = 24000; break; // ~0.75s motorized clunk + whir + lock
 		case SFX_EJECT:  curLen = 19000; break; // ~0.60s whir + pop
@@ -40,7 +41,7 @@ void sfx_render(int16_t *out, int frames) {
 		if (curPos < curLen) {
 			float t = (float)curPos / 32000.0f;
 			float n = frand();
-			if (curKind == SFX_GRAB) {
+			if (curKind==SFX_SLIDE) { static float paper; if(!curPos)paper=0;paper+=.21f*(n-paper);float env=sinf(t*3.14159f/.41f);s=.15f*env*env*paper; }else if (curKind==SFX_GRAB){
 				float env = expf(-t * 55.0f);
 				s = (0.5f * n + 0.5f * sinf(t * 2.0f * 3.14159f * 420.0f)) * env * 0.25f;
 			} else if (curKind == SFX_CLICK) {

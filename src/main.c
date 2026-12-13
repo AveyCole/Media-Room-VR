@@ -84,7 +84,7 @@ typedef struct {
 static Eye eyes[2];
 static XrViewConfigurationView vcv[2];
 static XrActionSet aset;
-static XrAction aGrip, aAim, aTrig, aSqueeze, aStick, aLower, aUpper, aHaptic;
+static XrAction aGrip, aAim, aTrig, aSqueeze, aStick, aLower, aUpper, aHeight, aHaptic;
 static XrPath hand[2];
 static XrSpace gripSpace[2], aimSpace[2];
 
@@ -107,7 +107,8 @@ static bool input_init(void) {
 	    !make_action(&aSqueeze, XR_ACTION_TYPE_FLOAT_INPUT, "squeeze", "Squeeze") ||
 	    !make_action(&aStick, XR_ACTION_TYPE_VECTOR2F_INPUT, "stick", "Thumbstick") ||
 	    !make_action(&aLower, XR_ACTION_TYPE_BOOLEAN_INPUT, "lower", "A or X") ||
-	    !make_action(&aUpper, XR_ACTION_TYPE_BOOLEAN_INPUT, "upper", "B or Y") ||
+	    !make_action(&aHeight, XR_ACTION_TYPE_BOOLEAN_INPUT, "height", "Toggle standing height") ||
+        !make_action(&aUpper, XR_ACTION_TYPE_BOOLEAN_INPUT, "upper", "B or Y") ||
 	    !make_action(&aHaptic, XR_ACTION_TYPE_VIBRATION_OUTPUT, "haptic", "Haptic")) return false;
 	XrActionSuggestedBinding b[] = {
 		{ aGrip, path("/user/hand/left/input/grip/pose") }, { aGrip, path("/user/hand/right/input/grip/pose") },
@@ -116,7 +117,8 @@ static bool input_init(void) {
 		{ aSqueeze, path("/user/hand/left/input/squeeze/value") }, { aSqueeze, path("/user/hand/right/input/squeeze/value") },
 		{ aStick, path("/user/hand/left/input/thumbstick") }, { aStick, path("/user/hand/right/input/thumbstick") },
 		{ aLower, path("/user/hand/left/input/x/click") }, { aLower, path("/user/hand/right/input/a/click") },
-		{ aUpper, path("/user/hand/left/input/y/click") }, { aUpper, path("/user/hand/right/input/b/click") },
+		{ aHeight, path("/user/hand/left/input/thumbstick/click") },
+        { aUpper, path("/user/hand/left/input/y/click") }, { aUpper, path("/user/hand/right/input/b/click") },
 		{ aHaptic, path("/user/hand/left/output/haptic") }, { aHaptic, path("/user/hand/right/output/haptic") },
 	};
 	XrInteractionProfileSuggestedBinding sb = { XR_TYPE_INTERACTION_PROFILE_SUGGESTED_BINDING };
@@ -264,10 +266,16 @@ static void frame(void) {
 		xrSyncActions(sess, &si);
 	}
 
-	V3 rigP; Q4 rigR; world_rig(&rigP, &rigR);
+	V3 rigP; Q4 rigR;
 	XrSpaceLocation hl = { XR_TYPE_SPACE_LOCATION };
 	xrLocateSpace(headSpace, stage, fs.predictedDisplayTime, &hl);
 	V3 headS = xrv(hl.pose.position); Q4 headR = xrq(hl.pose.orientation);
+    XrActionStateGetInfo heightInfo = { XR_TYPE_ACTION_STATE_GET_INFO, NULL, aHeight, hand[0] };
+    XrActionStateBoolean heightClick = { XR_TYPE_ACTION_STATE_BOOLEAN };
+    bool pressed = focused && XR_SUCCEEDED(xrGetActionStateBoolean(sess,&heightInfo,&heightClick))
+        && heightClick.isActive && heightClick.currentState;
+    world_height(dt,headS.y,pressed);
+    world_rig(&rigP, &rigR);
 
 	for (int h = 0; h < 2; h++) {
 		XrSpaceLocation gl = { XR_TYPE_SPACE_LOCATION }, al = { XR_TYPE_SPACE_LOCATION };

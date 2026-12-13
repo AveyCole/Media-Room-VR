@@ -15,6 +15,7 @@ typedef struct {
 typedef struct { float amp, sec; } Haptic;
 
 void world_init(void);
+void world_height(float dt, float eyeY, bool pressed);
 void world_rig(V3 *pos, Q4 *rot);
 void world_update(float dt, V3 headStage, Q4 headRotStage, const HandIn hands[2], Haptic hap[2]);
 void world_render(void);

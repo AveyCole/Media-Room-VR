@@ -48,16 +48,12 @@ int main(int argc,char **argv){
     if(i==174)sfx_play(SFX_GRAB);
     V3 src;Q4 rot;shelf_slot_pose(0,8,&src,&rot);
     float a=clampf((i-174)/32.f,0,1);a=a*a*(3-2*a);
-    W.heldHand=-1;W.heldMediaIdx=8;W.heldSlot=8;W.heldShelf=0;W.tapeState=TAPE_HELD;
+    W.heldHand=-1;W.heldMediaIdx=8;W.heldSlot=8;W.heldShelf=0;
     W.heldPos=vadd(vmul(src,1-a),vmul(v3(-.62f,.96f,-.78f),a));
     W.heldRot=qslerp(rot,qaxis(v3(0,1,0),.62f),a);
   }
-  if(i==211|| (still&&i==245)){
-   W.heldMediaIdx=W.insertedMediaIdx=8;W.heldShelf=W.insertedShelf=0;W.insertedSlot=W.heldSlot=8;
-   W.flyFromP=v3(-.62f,.96f,-.78f);W.flyFromR=qaxis(v3(0,1,0),.62f);
-   W.tapeState=TAPE_INSERTING;W.flyT=still?.38f:0;sfx_play(SFX_INSERT);
-  }
-  if(i==267)trigger_eject();
+  if(i==211|| (still&&i==245)){W.heldMediaIdx=8;W.heldShelf=0;W.heldSlot=8;W.heldPos=v3(-.62f,.96f,-.78f);W.heldRot=qaxis(v3(0,1,0),.62f);begin_load(); if(still)W.flyT=.98f;}
+    if(i==267)trigger_eject();
   HandIn hands[2]={0};Haptic hp[2]={0};
   for(int j=0;j<3;j++)world_update(.013333333f,v3(0,1.5,0),qident(),hands,hp);
   if(i<400&&(i%6==3||i==0))update_tv_ui_tex();

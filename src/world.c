@@ -49,7 +49,7 @@ static const char *const VCR_BTN_LABELS[VCR_BTN_COUNT] = { "<<", "PLAY", ">>", "
 
 enum {
 	TAPE_IDLE = 0,
-	TAPE_HELD,
+
 	TAPE_INSERTING,
 	TAPE_INSERTED,
 	TAPE_EJECTING
@@ -63,7 +63,8 @@ typedef struct {
 } SlotVis;
 
 static struct {
-	V3 rigPos; float rigYaw; bool centred;
+	V3 rigPos; float rigYaw;
+    float heightStart, heightTarget, heightTime; bool raised, heightPressed; bool centred;
 	float timeSec;
 	float pollTimer;
 	float dimFactor;
@@ -83,7 +84,8 @@ static struct {
 	V3 heldPos, flyFromP;
 	Q4 heldRot, flyFromR;
 	float flyT;
-	int tapeState;       // TAPE_*
+	bool swapPending;
+    int tapeState;       // TAPE_*
 	int insertedMediaIdx;
 	int insertedShelf, insertedSlot;
 	float flapOpen;      // 0..1 VCR dust flap angle
@@ -471,6 +473,23 @@ void world_init(void) {
 	update_vfd_tex();
 }
 
+// Calibrate once per toggle. A fixed offset keeps head and hands in the same space.
+static void toggle_height(float eyeY) {
+    if(!isfinite(eyeY) || eyeY < .45f || eyeY > 2.5f) return;
+    W.raised = !W.raised;
+    W.heightStart = W.rigPos.y;
+    W.heightTarget = W.raised ? fmaxf(0,1.62f-eyeY) : 0;
+    W.heightTime = 0;
+}
+void world_height(float dt, float eyeY, bool pressed) {
+    if(pressed && !W.heightPressed) toggle_height(eyeY);
+    W.heightPressed = pressed;
+    W.heightTime = fminf(1,W.heightTime+fminf(.05f,fmaxf(dt,0))/.55f);
+    float u = W.heightTime;
+    W.rigPos.y = u>=1 ? W.heightTarget :
+        W.heightStart+(W.heightTarget-W.heightStart)*u*u*(3-2*u);
+}
+
 void world_rig(V3 *pos, Q4 *rot) {
 	*pos = W.rigPos;
 	*rot = qaxis(v3(0, 1, 0), W.rigYaw);
@@ -481,7 +500,7 @@ static void recentre(V3 headStage, Q4 headRotStage) {
 	W.rigYaw = -yaw_of(headRotStage);
 	V3 target = v3(0.0f, 0.0f, 0.25f);   // seated/standing comfortably in front of TV & VCR
 	V3 h = qrot(qaxis(v3(0, 1, 0), W.rigYaw), headStage);
-	W.rigPos = v3(target.x - h.x, 0.0f, target.z - h.z);
+	W.rigPos = v3(target.x - h.x, W.rigPos.y, target.z - h.z);
 	W.centred = true;
 }
 
@@ -497,19 +516,82 @@ static bool ray_sphere(V3 ro, V3 rd, V3 c, float r, float *tOut) {
 	return true;
 }
 
-static void trigger_eject(void) {
-	if (W.tapeState == TAPE_INSERTED || W.tapeState == TAPE_INSERTING) {
-		if(!W.live) bridge_stop();
-		sfx_play(SFX_EJECT);
-		W.tapeState = TAPE_EJECTING;
-		W.flyT = 0.0f;
-		W.flyFromP = vadd(VCR_POS, vadd(VCR_SLOT_LOCAL,v3(0,0,-.16f)));
-		W.flyFromR = qaxis(v3(1, 0, 0), -(float)M_PI / 2);
-		show_osd("EJECT", "RETURNING VHS TO SHELF");
-	}
+// The hand and deck have independent ownership. Browsing does not displace a loaded tape.
+#define LOAD_SECONDS 1.95f
+static float deck_ease(float t,float lo,float hi){
+    float u=clampf((t-lo)/(hi-lo),0,1);
+    return u*u*(3-2*u);
+}
+typedef struct { V3 sleeve,tape; Q4 art; } DeckPose;
+static DeckPose deck_pose(void){
+    float t=W.flyT;
+    float align=deck_ease(t,0,.42f),pull=deck_ease(t,.42f,.88f);
+    float approach=deck_ease(t,.92f,1.27f),feed=deck_ease(t,1.27f,1.71f);
+    float carry=deck_ease(t,.9f,1.76f),drop=deck_ease(t,1.72f,1.93f);
+    float d=W.insertedShelf?TAPE_D_SEASON:TAPE_D_MOVIE;
+    // Slipcase opening points right. The two pieces separate along one axis.
+    Q4 flat=qmul(qaxis(v3(1,0,0),-M_PI/2),qaxis(v3(0,0,1),-M_PI/2));
+    V3 start=v3(-.31f,1.05f,-.94f);
+    V3 sleeve=vlerp(W.flyFromP,start,align);
+    sleeve.y+=.07f*4*align*(1-align);
+    V3 tape=vadd(start,v3(.205f*pull,0,0));
+    sleeve.x-=.108f*pull;
+    V3 slot=vadd(VCR_POS,VCR_SLOT_LOCAL);
+    V3 outside=vadd(slot,v3(0,0,.107f));
+    tape=vlerp(tape,outside,approach);
+    tape.z-=.215f*feed;
+    // Lift clear of the tape, then settle with the artwork facing up.
+    unsigned seed= (unsigned)W.insertedMediaIdx*2654435761u;
+    float yaw=(seed&256?-1:1)*(.13f+.001f*(seed%123));
+    V3 rest=vadd(VCR_POS,v3(-.22f+.0006f*(seed%129),VCR_H*.5f+.005f+d*.5f,.022f));
+    sleeve=vlerp(sleeve,v3(rest.x,1.003f,rest.z),carry);
+    sleeve.y+=.054f*4*carry*(1-carry);
+    sleeve.y+=(rest.y-1.003f)*drop;
+    Q4 art=qmul(qaxis(v3(0,1,0),yaw*deck_ease(t,1.25f,1.89f)),flat);
+    return (DeckPose){sleeve,tape,qslerp(W.flyFromR,art,align)};
+}
+static void begin_load(void){
+    W.insertedMediaIdx=W.heldMediaIdx;
+    W.insertedShelf=W.heldShelf; W.insertedSlot=W.heldSlot;
+    W.flyFromP=W.heldPos; W.flyFromR=W.heldRot;
+    W.heldMediaIdx=-1; W.swapPending=false;
+    W.flyT=0; W.tapeState=TAPE_INSERTING;
+    MediaItem it;
+    if(bridge_get_item(W.insertedMediaIdx,&it))show_osd("INSERTING VHS",it.title);
+}
+static void trigger_eject(void){
+    if(W.tapeState!=TAPE_INSERTED && W.tapeState!=TAPE_INSERTING)return;
+    if(!W.live)bridge_stop();
+    // Reverse at the current pose, including an interrupted insertion.
+    if(W.flyT>=.42f)shelf_slot_pose(W.insertedShelf,W.insertedSlot,&W.flyFromP,&W.flyFromR);
+    W.tapeState=TAPE_EJECTING;
+    if(W.flyT>1.27f)sfx_play(SFX_EJECT);
+    show_osd("EJECT","RETURNING VHS TO SHELF");
+}
+static void deck_update(float dt){
+    float before=W.flyT;
+    if(W.tapeState==TAPE_INSERTING){
+        W.flyT=fminf(LOAD_SECONDS,before+dt);
+        if(before<.42f && W.flyT>=.42f)sfx_play(SFX_SLIDE);
+        if(before<1.19f && W.flyT>=1.19f)sfx_play(SFX_INSERT);
+        if(before<1.92f && W.flyT>=1.92f)sfx_play(SFX_GRAB);
+        if(W.flyT>=LOAD_SECONDS){
+            W.tapeState=TAPE_INSERTED;
+            bridge_play_item(W.insertedMediaIdx);
+        }
+    }else if(W.tapeState==TAPE_EJECTING){
+        if(W.swapPending) W.heldPos=vlerp(W.heldPos,v3(.47f,1.14f,-.95f),fminf(dt*9,1));
+        W.flyT=fmaxf(0,before-dt*1.24f);
+        if(before>.88f && W.flyT<=.88f)sfx_play(SFX_SLIDE);
+        if(W.flyT<=0){
+            W.tapeState=TAPE_IDLE; W.insertedMediaIdx=-1;
+            if(W.swapPending)begin_load();
+        }
+    }
+    W.flapOpen=deck_ease(W.flyT,1.17f,1.34f)*(1-deck_ease(W.flyT,1.62f,1.76f));
 }
 
-static void press_vcr_btn(int b, Haptic *hap) {
+    static void press_vcr_btn(int b, Haptic *hap) {
 	sfx_play(SFX_CLICK);
 	buzz(hap, 0.55f, 0.03f);
 	char tm[32], buf[96];
@@ -573,43 +655,8 @@ void world_update(float dt, V3 headStage, Q4 headRotStage, const HandIn hands[2]
 		bridge_update_video_texture();
 	}
 
-	// VCR dust flap animation
-	float wantFlap = (W.tapeState == TAPE_INSERTING || W.tapeState == TAPE_EJECTING) ? 1.0f : 0.0f;
-	if (W.tapeState == TAPE_HELD && vlen(vsub(W.heldPos, vadd(VCR_POS, VCR_SLOT_LOCAL))) < 0.55f) wantFlap = 1.0f;
-	W.flapOpen += (wantFlap - W.flapOpen) * (dt * 10.0f);
-
-	// Tape fly-in / fly-out animations
-	if (W.tapeState == TAPE_INSERTING) {
-		W.flyT += dt * 1.23f;
-		if (W.flyT >= 1.0f) {
-			W.flyT = 1.0f;
-			W.tapeState = TAPE_INSERTED;
-			bridge_play_item(W.insertedMediaIdx);
-		}
-		V3 slotIn = vadd(VCR_POS, v3(VCR_SLOT_LOCAL.x, VCR_SLOT_LOCAL.y, VCR_SLOT_LOCAL.z - 0.16f));
-		Q4 slotR  = qaxis(v3(1, 0, 0), -(float)M_PI / 2);
-		float u = W.flyT * W.flyT * (3.0f - 2.0f * W.flyT);
-		V3 mouth=vadd(slotIn,v3(0,0,.345f));
-        float a=fminf(1,u/.58f),b=fmaxf(0,(u-.58f)/.42f);
-        W.heldPos=vadd(vmul(W.flyFromP,1-a),vadd(vmul(mouth,a-b),vmul(slotIn,b)));
-        W.heldRot=qslerp(W.flyFromR,slotR,a);
-	} else if (W.tapeState == TAPE_EJECTING) {
-		W.flyT += dt * 1.32f;
-		V3 dstP; Q4 dstR;
-		shelf_slot_pose(W.insertedShelf, W.insertedSlot, &dstP, &dstR);
-		float u = W.flyT < 1.0f ? W.flyT * W.flyT * (3.0f - 2.0f * W.flyT) : 1.0f;
-		V3 mouth=vadd(W.flyFromP,v3(0,0,.345f));
-        float a=fminf(1,u/.38f);u=fmaxf(0,(u-.38f)/.62f);
-        W.heldPos=vadd(vmul(W.flyFromP,1-a),vadd(vmul(mouth,a-u),vmul(dstP,u)));
-		W.heldRot = qslerp(W.flyFromR, dstR, u);
-		if (W.flyT >= 1.0f) {
-			W.tapeState = TAPE_IDLE;
-			W.insertedMediaIdx = -1;
-			W.heldMediaIdx = -1;
-		}
-	}
-
-	// Process both controllers
+	deck_update(dt);
+    // Process both controllers
 	for (int h = 0; h < 2; h++) {
 		const HandIn *H = &hands[h];
 		W.hoverShelf[h] = -1; W.hoverSlot[h] = -1;
@@ -647,7 +694,7 @@ void world_update(float dt, V3 headStage, Q4 headRotStage, const HandIn hands[2]
 					int midx = W.slots[sh][i].mediaIdx;
 					if (midx < 0) continue;
 					if (midx == W.insertedMediaIdx && W.tapeState != TAPE_IDLE) continue;
-					if (midx == W.heldMediaIdx && W.tapeState == TAPE_HELD) continue;
+					if (midx == W.heldMediaIdx) continue;
 					V3 sp; Q4 sq; shelf_slot_pose(sh, i, &sp, &sq);
 					float dist = vlen(vsub(H->gripPos, sp));
 					if (dist < 0.19f) {
@@ -674,7 +721,7 @@ void world_update(float dt, V3 headStage, Q4 headRotStage, const HandIn hands[2]
         W.overKey[h]=ray_sphere(ro,rd,guideKey,.098f,&keyT) && keyT<bestT;
         bool keyTap=W.overKey[h] && trig && !W.trigWas[h];
         bool shortcut=h==0 && upDown && H->stickY>0;
-        if(W.guide || ((keyTap || shortcut) && W.tapeState!=TAPE_HELD && W.tapeState!=TAPE_INSERTING) ||
+        if(W.guide || ((keyTap || shortcut) && W.heldMediaIdx<0 && W.tapeState!=TAPE_INSERTING) ||
            (W.live && (back || (action && h==0)))) {
             if(W.guide && (back || keyTap)) {
                 W.guide=false;
@@ -721,7 +768,7 @@ void world_update(float dt, V3 headStage, Q4 headRotStage, const HandIn hands[2]
 		}
 
 		// Grip to pick up a VHS tape
-		if (grip && !W.gripWas[h] && W.heldHand < 0 && W.hoverShelf[h] >= 0 && W.hoverSlot[h] >= 0) {
+		if (grip && !W.gripWas[h] && W.heldMediaIdx < 0 && (W.tapeState==TAPE_IDLE || W.tapeState==TAPE_INSERTED) && W.hoverShelf[h] >= 0 && W.hoverSlot[h] >= 0) {
 			int sh = W.hoverShelf[h], sl = W.hoverSlot[h];
 			int midx = W.slots[sh][sl].mediaIdx;
 			if (midx >= 0) {
@@ -729,14 +776,14 @@ void world_update(float dt, V3 headStage, Q4 headRotStage, const HandIn hands[2]
 				W.heldMediaIdx = midx;
 				W.heldShelf = sh;
 				W.heldSlot = sl;
-				W.tapeState = TAPE_HELD;
+
 				sfx_play(SFX_GRAB);
 				buzz(&hap[h], 0.45f, 0.03f);
 			}
 		}
 
 		// Carrying a held VHS tape
-		if (W.heldHand == h && W.tapeState == TAPE_HELD) {
+		if (W.heldHand == h) {
 			V3 targetP = vadd(H->gripPos, qrot(H->gripRot, v3(0, 0.02f, -0.09f)));
 			W.heldPos = targetP;
 			W.heldRot = H->gripRot;
@@ -748,25 +795,15 @@ void world_update(float dt, V3 headStage, Q4 headRotStage, const HandIn hands[2]
 				float tVcr = 0;
 				bool aimingVcr = ray_sphere(ro, rd, VCR_POS, 0.65f, &tVcr) || ray_sphere(ro, rd, TV_POS, 1.35f, &tVcr);
 				if (dSlot < 0.65f || aimingVcr) {
-					if (W.insertedMediaIdx >= 0) bridge_stop();
-					W.insertedMediaIdx = W.heldMediaIdx;
-					W.insertedShelf = W.heldShelf;
-					W.insertedSlot = W.heldSlot;
-					W.flyFromP = W.heldPos;
-					W.flyFromR = W.heldRot;
-					W.flyT = 0.0f;
-					if(W.live) { bridge_stop(); W.live=false; }
-                    W.tapeState = TAPE_INSERTING;
-					sfx_play(SFX_INSERT);
-					buzz(&hap[h], 0.7f, 0.08f);
-					MediaItem it;
-					if (bridge_get_item(W.insertedMediaIdx, &it)) show_osd("INSERTING VHS", it.title);
-				} else {
-					// Return to shelf
-					W.tapeState = TAPE_IDLE;
-					W.heldMediaIdx = -1;
-				}
-				W.heldHand = -1;
+					if(W.live){bridge_stop();W.live=false;}
+                    if(W.insertedMediaIdx>=0){
+                        W.swapPending=true;
+                        trigger_eject();
+                    }else begin_load();
+                    buzz(&hap[h],.7f,.08f);
+                } else W.heldMediaIdx=-1;
+
+    W.heldHand = -1;
 			}
 		}
 
@@ -962,31 +999,57 @@ static void draw_vcr(void) {
 	}
 }
 
-static void draw_vhs_tape(V3 pos, Q4 rot, int mediaIdx, unsigned fallbackTex, bool isSeason, bool highlight) {
+// A standard VHS shell, separate from the taller retail sleeve.
+static void draw_cassette(V3 p){
+    boxq(p,qident(),v3(.187f,.024f,.103f),hexcol(0x15171b,1),.12f);
+    boxq(vadd(p,v3(0,0,-.047f)),qident(),v3(.189f,.025f,.012f),hexcol(0x303034,1),.09f);
+    boxq(vadd(p,v3(0,0,.052f)),qident(),v3(.137f,.015f,.001f),hexcol(0xe4dcc5,1),.22f);
+    boxq(vadd(p,v3(-.046f,0,.053f)),qident(),v3(.035f,.009f,.001f),hexcol(0xa54528,1),.19f);
+    for(int sign=-1;sign<=1;sign+=2){
+        V3 hub=vadd(p,v3(sign*.052f,.0123f,.004f));
+        boxq(hub,qident(),v3(.055f,.001f,.057f),hexcol(0x504e4a,1),.14f);
+        for(int j=0;j<4;j++){
+            float size=j==0?.051f:j==1?(sign<0?.047f:.030f):j==2?.021f:.010f;
+            int color=j==0?0x969289:j==1?0x31201b:j==2?0xe5dfca:0x191b1c;
+            gfx_draw(MESH_CYL,mtrs(vadd(hub,v3(0,.00045f*(j+1),0)),qident(),v3(size,.00045f,size)),hexcol(color,1),0,NULL,.22f);
+        }
+        for(int j=0;j<6;j++)boxq(vadd(p,v3(sign*.086f,.0123f,.026f-j*.009f)),qident(),v3(.009f,.001f,.002f),hexcol(0x46464a,1),.12f);
+    }
+    boxq(vadd(p,v3(0,.0126f,.003f)),qident(),v3(.043f,.001f,.052f),hexcol(0xdcd5bb,1),.25f);
+    for(int i=0;i<3;i++)boxq(vadd(p,v3(0,.0133f,.013f+i*.004f)),qident(),v3(.035f,.0005f,.002f),hexcol(i==0?0xb36830:i==1?0xb84120:0x453331,1),.15f);
+}
+
+static unsigned case_art(int idx,int which){
+    static SlotVis art[2];
+    SlotVis *sv=&art[which];
+    if(!bridge_get_thumb_tex(idx) && (!sv->fallbackTex||sv->builtForIdx!=idx)){
+        MediaItem it;
+        if(bridge_get_item(idx,&it)){build_fallback_cover(sv,&it);sv->builtForIdx=idx;}
+    }
+    return sv->fallbackTex;
+}
+
+static void draw_vhs_tape(V3 pos, Q4 rot, int mediaIdx, unsigned fallbackTex, bool isSeason, bool highlight, bool open) {
 	float d = isSeason ? TAPE_D_SEASON : TAPE_D_MOVIE;
 	// Outer cardboard slipcase sleeve
 	Col sleeve = isSeason ? hexcol(0x262018, 1) : hexcol(0x1a1c20, 1);
 	if (highlight) sleeve = hexcol(0x3a544a, 1);
-	boxq(pos, rot, v3(TAPE_W, TAPE_H, d), sleeve, highlight ? 0.22f : 0.0f);
-
-	// Authentic molded black VHS cassette peeking slightly at the top cutout
-	boxq(vadd(pos, qrot(rot, v3(0, TAPE_H * 0.5f + 0.002f, 0))), rot, v3(TAPE_W - 0.014f, 0.006f, d - 0.008f), hexcol(0x0d0e11, 1), 0);
-
-	// Gold collector edge band for Complete Season box sets
-	if (isSeason) {
-		boxq(vadd(pos, qrot(rot, v3(0, TAPE_H * 0.47f, 0))), rot, v3(TAPE_W + 0.002f, 0.008f, d + 0.002f), hexcol(0xdca83c, 1), 0.22f);
-	}
-
-	if(highlight){
-        for(int i=-1;i<=1;i+=2){
-            V3 hub=vadd(pos,qrot(rot,v3(0,i*.063f,-d*.5f-.002f)));
-            Q4 q=qmul(rot,qaxis(v3(1,0,0),M_PI/2));
-            for(int j=0;j<3;j++){
-                float w=j==0?.071f:j==1?.046f:.022f;
-                gfx_draw(MESH_CYL,mtrs(vadd(hub,qrot(rot,v3(0,0,-.001f*j))),q,v3(w,.0016f,w)),hexcol(j==0?0x090a0d:j==1?0xc1bcb0:0x303336,1),0,NULL,.13f);
-            }
+	    if(open){
+        // Five thin walls leave a real opening on the long axis.
+        for(int side=-1;side<=1;side+=2){
+            boxq(vadd(pos,qrot(rot,v3(0,0,side*(d*.5f-.00075f)))),rot,
+                 v3(TAPE_W,TAPE_H,.0015f),sleeve,.12f);
+            boxq(vadd(pos,qrot(rot,v3(side*(TAPE_W*.5f-.001f),0,0))),rot,
+                 v3(.002f,TAPE_H,d),sleeve,.14f);
         }
+        boxq(vadd(pos,qrot(rot,v3(0,-TAPE_H*.5f+.001f,0))),rot,v3(TAPE_W,.002f,d),sleeve,.12f);
+    }else{
+        boxq(pos,rot,v3(TAPE_W,TAPE_H,d),sleeve,highlight?.22f:0);
+        boxq(vadd(pos,qrot(rot,v3(0,TAPE_H*.5f+.001f,0))),rot,v3(.105f,.003f,.024f),hexcol(0x101116,1),0);
     }
+    if(isSeason)boxq(vadd(pos,qrot(rot,v3(0,TAPE_H*.47f,d*.5f+.0023f))),rot,
+        v3(TAPE_W,.007f,.0006f),hexcol(0xdca83c,1),.22f);
+
     // Front cover art (real Plex poster once downloaded, else retro VHS sleeve)
 	unsigned tex = bridge_get_thumb_tex(mediaIdx);
 	if (!tex) tex = fallbackTex;
@@ -1033,22 +1096,26 @@ static void draw_shelves(void) {
 			SlotVis *sv = &W.slots[sh][i];
 			if (sv->mediaIdx < 0) continue;
 			if (sv->mediaIdx == W.insertedMediaIdx && W.tapeState != TAPE_IDLE) continue;
-			if (sv->mediaIdx == W.heldMediaIdx && W.tapeState == TAPE_HELD) continue;
+			if (sv->mediaIdx == W.heldMediaIdx) continue;
 			V3 sp; Q4 sq; shelf_slot_pose(sh, i, &sp, &sq);
 			bool hov = (W.hoverShelf[0] == sh && W.hoverSlot[0] == i) || (W.hoverShelf[1] == sh && W.hoverSlot[1] == i);
 			if (hov) sp = vadd(sp, qrot(sq, v3(0, 0, 0.035f)));   // pop tape forward slightly when hovered!
-			draw_vhs_tape(sp, sq, sv->mediaIdx, sv->fallbackTex, sh == 1, hov);
+			draw_vhs_tape(sp, sq, sv->mediaIdx, sv->fallbackTex, sh == 1, hov,false);
 		}
 		#undef SP
 	}
 
-	// Held or flying/inserting/ejecting tape
-	if ((W.tapeState == TAPE_HELD || W.tapeState == TAPE_INSERTING || W.tapeState == TAPE_EJECTING) && W.heldMediaIdx >= 0) {
-		int sh = (W.tapeState == TAPE_HELD) ? W.heldShelf : W.insertedShelf;
-		int sl = (W.tapeState == TAPE_HELD) ? W.heldSlot  : W.insertedSlot;
-		unsigned fb = (sh >= 0 && sh < 2 && sl >= 0 && sl < PER_PAGE) ? W.slots[sh][sl].fallbackTex : 0;
-		draw_vhs_tape(W.heldPos, W.heldRot, W.heldMediaIdx, fb, sh == 1, true);
-	}
+	    if(W.heldMediaIdx>=0){
+        draw_vhs_tape(W.heldPos,W.heldRot,W.heldMediaIdx,case_art(W.heldMediaIdx,0),W.heldShelf==1,true,false);
+    }
+    if(W.insertedMediaIdx>=0){
+        DeckPose pose=deck_pose();
+        bool open=W.flyT>=.42f;
+        draw_vhs_tape(pose.sleeve,pose.art,W.insertedMediaIdx,case_art(W.insertedMediaIdx,1),W.insertedShelf==1,false,open);
+        if(open && W.flyT<1.71f)draw_cassette(pose.tape);
+    }
+
+
 }
 
 static void draw_hands(void) {
